@@ -181,6 +181,14 @@ h3{font-size:1rem;margin:22px 0 10px}
 .toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom,0px));transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;opacity:0;pointer-events:none;transition:.2s;z-index:80;max-width:90vw}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .steps{margin:0;padding-left:20px}
+.connect{display:flex;gap:12px;align-items:center;background:var(--surface);border:1.5px solid var(--tape);border-radius:var(--radius-l);padding:14px 16px;margin-bottom:16px}
+.connect div{flex:1}
+.connect b{display:block}
+.connect .btn{width:auto;min-height:44px;padding:0 16px}
+.msg{font-size:.85rem;border-radius:var(--radius-s);padding:10px 12px;margin:-4px 0 12px;display:none}
+.msg.on{display:block}
+.msg.err{background:color-mix(in srgb, var(--danger) 12%, transparent);color:var(--danger)}
+.msg.ok{background:color-mix(in srgb, var(--ok) 14%, transparent);color:var(--ok)}
 .steps li{margin-bottom:6px}
 </style>
 </head>
@@ -198,6 +206,10 @@ h3{font-size:1rem;margin:22px 0 10px}
 
   <!-- COMPRAS -->
   <section class="view on" id="v-compras" aria-labelledby="t-compras">
+    <div class="connect" id="cConnect" hidden>
+      <div><b>Esta obra no está conectada al Sheet</b><span class="small muted">Lo que cargues queda solo en este teléfono.</span></div>
+      <button class="btn" type="button" id="cConnectBtn">Conectar</button>
+    </div>
     <h2 id="cTitle">Cargar compra</h2>
     <div class="card">
       <div class="field"><label for="cFecha">Fecha</label><input class="inp" type="date" id="cFecha"></div>
@@ -326,7 +338,9 @@ h3{font-size:1rem;margin:22px 0 10px}
         <div class="field"><label for="aInicio">Arranca el</label><input class="inp" type="date" id="aInicio"></div>
         <div class="field"><label for="aMeses">Meses de obra</label><input class="inp num" id="aMeses" inputmode="numeric"></div>
       </div>
-      <div class="field"><label for="aUrl">Link del Apps Script (termina en /exec)</label><input class="inp" id="aUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>
+      <div class="field"><label for="aUrl">Link de la aplicación web del Apps Script</label><input class="inp" id="aUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></div>
+      <div class="msg" id="aUrlMsg" role="status"></div>
+      <p class="small muted" style="margin:-4px 0 14px">No es el link del Sheet. Se saca del Apps Script: Implementar &gt; Administrar implementaciones &gt; copiar la URL de la aplicación web. Termina en /exec.</p>
       <div class="btns">
         <button class="btn sec" id="aTest" type="button">Probar conexión</button>
         <button class="btn" id="aSave" type="button">Guardar ajustes</button>
@@ -419,7 +433,7 @@ const $ = id => document.getElementById(id);
 /* ---------- Estado ---------- */
 const DEF = {cfg:{nombre:'Mi obra', url:'', inicio:'2026-11-11', meses:8}, compras:[], servicios:[], mo:{}, dolar:null, cola:[], cur:'bl', margen:30};
 let S = load();
-let editDia = null, mesSel = null, flushing = false, syncEstado = '';
+let editDia = null, mesSel = null, flushP = null, syncEstado = '';
 
 function load(){
   try{ const s = JSON.parse(localStorage.getItem(LS)); const d = JSON.parse(JSON.stringify(DEF)); if(s) return Object.assign(d, s, {cfg:Object.assign(d.cfg, s.cfg)}); }catch(e){}
@@ -469,7 +483,7 @@ function api(action, data){
     if(!url) return rej(new Error('Falta el link del Apps Script'));
     const cb = 'cb_' + Date.now() + '_' + Math.random().toString(36).slice(2,7);
     const s = document.createElement('script');
-    const t = setTimeout(() => { fin(); rej(new Error('El Sheet no respondió')); }, 25000);
+    const t = setTimeout(() => { fin(); rej(new Error('El Sheet no respondió. Revisá que la implementación tenga acceso “Cualquier usuario” y que el link sea el /exec actual')); }, 20000);
     function fin(){ clearTimeout(t); try{ delete window[cb]; }catch(e){ window[cb] = undefined; } s.remove(); }
     window[cb] = r => { fin(); r && r.ok ? res(r.result) : rej(new Error((r && r.error) || 'Error del Sheet')); };
     s.onerror = () => { fin(); rej(new Error('Sin conexión con el Sheet')); };
@@ -483,14 +497,18 @@ function encolar(a, d){
   S.cola.push({a:a, d:d, key: d.id || d.fecha});
   save(); renderSync(); flush();
 }
-async function flush(){
-  if(!S.cfg.url || flushing || !S.cola.length) return;
-  flushing = true; syncEstado = 'sync'; renderSync();
-  try{
-    while(S.cola.length){ await api(S.cola[0].a, S.cola[0].d); S.cola.shift(); save(); }
-    syncEstado = 'ok';
-  }catch(e){ syncEstado = 'err'; }
-  flushing = false; renderSync();
+function flush(){
+  if(flushP) return flushP;
+  if(!S.cfg.url || !S.cola.length) return Promise.resolve();
+  flushP = (async () => {
+    syncEstado = 'sync'; renderSync();
+    try{
+      while(S.cola.length){ await api(S.cola[0].a, S.cola[0].d); S.cola.shift(); save(); }
+      syncEstado = 'ok';
+    }catch(e){ syncEstado = 'err'; }
+    flushP = null; renderSync();
+  })();
+  return flushP;
 }
 async function syncAll(manual){
   if(!S.cfg.url){ if(manual) toast('Pegá el link del Apps Script en Ajustes'); return; }
@@ -535,6 +553,7 @@ function renderHeader(){
   renderSync();
 }
 function renderSync(){
+  const cc = $('cConnect'); if(cc) cc.hidden = !!S.cfg.url;
   const el = $('hSync'), t = el.querySelector('span');
   el.className = 'sync';
   if(!S.cfg.url){ t.textContent = 'Solo en este teléfono'; return; }
@@ -779,18 +798,36 @@ function renderResumen(){
 
 /* ---------- Ajustes ---------- */
 function renderAjustes(){ $('aNombre').value = S.cfg.nombre || ''; $('aInicio').value = S.cfg.inicio; $('aMeses').value = S.cfg.meses; $('aUrl').value = S.cfg.url || ''; }
+function urlMsg(t, tipo){ const m = $('aUrlMsg'); m.textContent = t || ''; m.className = 'msg' + (t ? ' on ' + tipo : ''); }
+function limpiarUrl(v){
+  v = String(v || '').trim().replace(/\s+/g, '');
+  if(!v) return {url:''};
+  if(/docs\.google\.com\/spreadsheets/.test(v)) return {err:'Ese es el link del Sheet. Acá va el de la aplicación web: en el Apps Script, Implementar > Administrar implementaciones, copiá la URL que termina en /exec.'};
+  if(/script\.google\.com\/.*\/edit/.test(v) || /script\.google\.com\/home/.test(v)) return {err:'Ese es el link del editor del Apps Script. Acá va el de la implementación: Implementar > Administrar implementaciones, copiá la URL que termina en /exec.'};
+  const m = v.match(/^(https:\/\/script\.google(?:usercontent)?\.com\/.+?\/(exec|dev))/);
+  if(!m) return {err:'El link tiene que empezar con https://script.google.com y terminar en /exec.'};
+  if(m[2] === 'dev') return {err:'Ese es el link de prueba (/dev). Usá el de la implementación, que termina en /exec.'};
+  return {url:m[1]};
+}
 function guardarAjustes(){
-  const urlNueva = $('aUrl').value.trim();
-  if(urlNueva && !/^https:\/\/script\.google\.com\/.+\/exec$/.test(urlNueva)){ toast('El link tiene que ser de script.google.com y terminar en /exec'); return; }
+  const L = limpiarUrl($('aUrl').value);
+  if(L.err){ urlMsg(L.err, 'err'); $('aUrl').focus(); return; }
+  const urlNueva = L.url;
+  $('aUrl').value = urlNueva; urlMsg('');
   const cambioUrl = urlNueva !== S.cfg.url;
   S.cfg.nombre = $('aNombre').value.trim() || 'Mi obra';
   S.cfg.inicio = $('aInicio').value || S.cfg.inicio;
   S.cfg.meses = Math.max(1, Math.min(36, parseInt($('aMeses').value) || 8));
   S.cfg.url = urlNueva;
-  save(); renderAll(); toast('Ajustes guardados');
-  if(S.cfg.url){
+  save(); renderAll();
+  if(!S.cfg.url){ toast('Ajustes guardados'); return; }
+  if(cambioUrl){
+    // Link nuevo: el Sheet manda. Se bajan sus datos y ajustes sin pisarlos.
+    S.cola = S.cola.filter(op => op.a !== 'setConfig'); save();
+    syncAll(true).then(() => { renderAjustes(); urlMsg(syncEstado === 'ok' ? 'Conectado. Ya se bajaron los datos del Sheet.' : 'Se guardó el link pero el Sheet no respondió. Tocá “Probar conexión” para ver el motivo.', syncEstado === 'ok' ? 'ok' : 'err'); });
+  } else {
     encolar('setConfig', {nombre:S.cfg.nombre, inicio:S.cfg.inicio, meses:S.cfg.meses});
-    if(cambioUrl) syncAll(true);
+    toast('Ajustes guardados');
   }
 }
 
@@ -825,9 +862,13 @@ document.addEventListener('keydown', e => { if(e.key === 'Escape' && editDia) ce
 document.querySelectorAll('.curr .chip').forEach(b => b.addEventListener('click', () => { S.cur = b.dataset.cur; save(); renderResumen(); }));
 $('rMargen').addEventListener('input', () => { S.margen = num($('rMargen').value); save(); renderResumen(); });
 $('aSave').addEventListener('click', guardarAjustes);
+$('cConnectBtn').addEventListener('click', () => { irA('aj'); setTimeout(() => $('aUrl').focus(), 50); });
 $('aTest').addEventListener('click', async () => {
-  const prev = S.cfg.url; S.cfg.url = $('aUrl').value.trim();
-  try{ const r = await api('ping'); toast('Conectado a “' + r.obra + '”'); }catch(e){ toast(e.message); }
+  const L = limpiarUrl($('aUrl').value);
+  if(L.err || !L.url){ urlMsg(L.err || 'Pegá el link que termina en /exec.', 'err'); return; }
+  $('aUrl').value = L.url; urlMsg('Probando…', 'ok');
+  const prev = S.cfg.url; S.cfg.url = L.url;
+  try{ const r = await api('ping'); urlMsg('Conecta bien con “' + r.obra + '”. Tocá Guardar ajustes para usarlo.', 'ok'); }catch(e){ urlMsg(e.message, 'err'); }
   S.cfg.url = prev;
 });
 $('aSync').addEventListener('click', () => syncAll(true));
