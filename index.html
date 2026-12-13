@@ -346,6 +346,13 @@ h3{font-size:1rem;margin:22px 0 10px}
         <button class="btn" id="aSave" type="button">Guardar ajustes</button>
       </div>
     </div>
+    <div id="aShareBox" hidden>
+      <h3>Usar esta obra en otro teléfono</h3>
+      <div class="card">
+        <p class="small muted" style="margin:0 0 12px">Genera un link que ya trae la conexión al Sheet. Mandátelo por WhatsApp o mail y abrilo en el otro teléfono: no hay que pegar nada. Compartilo solo con quien pueda cargar datos de la obra.</p>
+        <button class="btn" id="aShare" type="button">Mandar link al celular</button>
+      </div>
+    </div>
     <h3>Datos</h3>
     <div class="card">
       <div class="btns" style="flex-direction:column">
@@ -797,7 +804,7 @@ function renderResumen(){
 }
 
 /* ---------- Ajustes ---------- */
-function renderAjustes(){ $('aNombre').value = S.cfg.nombre || ''; $('aInicio').value = S.cfg.inicio; $('aMeses').value = S.cfg.meses; $('aUrl').value = S.cfg.url || ''; }
+function renderAjustes(){ $('aShareBox').hidden = !S.cfg.url; $('aNombre').value = S.cfg.nombre || ''; $('aInicio').value = S.cfg.inicio; $('aMeses').value = S.cfg.meses; $('aUrl').value = S.cfg.url || ''; }
 function urlMsg(t, tipo){ const m = $('aUrlMsg'); m.textContent = t || ''; m.className = 'msg' + (t ? ' on ' + tipo : ''); }
 function limpiarUrl(v){
   v = String(v || '').trim().replace(/\s+/g, '');
@@ -886,12 +893,35 @@ $('aReset').addEventListener('click', () => {
   localStorage.removeItem(LS); S = JSON.parse(JSON.stringify(DEF)); GC.reset(); GS.reset(); renderAll(); renderAjustes(); toast('Datos del teléfono borrados');
 });
 window.addEventListener('online', () => { flush(); });
+function linkCelular(){ return location.origin + location.pathname + '#s=' + encodeURIComponent(S.cfg.url); }
+$('aShare').addEventListener('click', async () => {
+  const link = linkCelular();
+  if(navigator.share){
+    try{ await navigator.share({title: S.cfg.nombre || 'Obra', text: 'Abrí este link para cargar gastos de ' + (S.cfg.nombre || 'la obra') + ':', url: link}); return; }
+    catch(e){ if(e && e.name === 'AbortError') return; }
+  }
+  try{ await navigator.clipboard.writeText(link); toast('Link copiado. Pegalo en WhatsApp y abrilo en el celular'); }
+  catch(e){ prompt('Copiá este link y abrilo en el celular:', link); }
+});
+// Conexión recibida por link (#s=...). Queda en el teléfono y se borra de la barra de direcciones.
+function conectarPorLink(){
+  const m = location.hash.match(/[#&]s=([^&]+)/);
+  if(!m) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  let v; try{ v = decodeURIComponent(m[1]); }catch(e){ return false; }
+  const L = limpiarUrl(v);
+  if(L.err || !L.url){ toast('El link de conexión no es válido'); return false; }
+  if(L.url === S.cfg.url) return false;
+  S.cfg.url = L.url; S.cola = S.cola.filter(op => op.a !== 'setConfig'); save();
+  syncAll(false).then(() => toast(syncEstado === 'ok' ? 'Obra conectada. Ya se bajaron los datos del Sheet' : 'Se guardó la conexión pero el Sheet no respondió'));
+  return true;
+}
 
 /* ---------- Inicio ---------- */
 $('rMargen').value = S.margen;
 GC.reset(); GS.reset(); renderAll();
 traerDolar(false);
-syncAll(false);
+if(!conectarPorLink()) syncAll(false);
 })();
 </script>
 </body>
