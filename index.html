@@ -419,7 +419,7 @@ const $ = id => document.getElementById(id);
 /* ---------- Estado ---------- */
 const DEF = {cfg:{nombre:'Mi obra', url:'', inicio:'2026-11-11', meses:8}, compras:[], servicios:[], mo:{}, dolar:null, cola:[], cur:'bl', margen:30};
 let S = load();
-let editDia = null, mesSel = null, flushing = false, syncEstado = '';
+let editDia = null, mesSel = null, flushP = null, syncEstado = '';
 
 function load(){
   try{ const s = JSON.parse(localStorage.getItem(LS)); const d = JSON.parse(JSON.stringify(DEF)); if(s) return Object.assign(d, s, {cfg:Object.assign(d.cfg, s.cfg)}); }catch(e){}
@@ -483,14 +483,18 @@ function encolar(a, d){
   S.cola.push({a:a, d:d, key: d.id || d.fecha});
   save(); renderSync(); flush();
 }
-async function flush(){
-  if(!S.cfg.url || flushing || !S.cola.length) return;
-  flushing = true; syncEstado = 'sync'; renderSync();
-  try{
-    while(S.cola.length){ await api(S.cola[0].a, S.cola[0].d); S.cola.shift(); save(); }
-    syncEstado = 'ok';
-  }catch(e){ syncEstado = 'err'; }
-  flushing = false; renderSync();
+function flush(){
+  if(flushP) return flushP;
+  if(!S.cfg.url || !S.cola.length) return Promise.resolve();
+  flushP = (async () => {
+    syncEstado = 'sync'; renderSync();
+    try{
+      while(S.cola.length){ await api(S.cola[0].a, S.cola[0].d); S.cola.shift(); save(); }
+      syncEstado = 'ok';
+    }catch(e){ syncEstado = 'err'; }
+    flushP = null; renderSync();
+  })();
+  return flushP;
 }
 async function syncAll(manual){
   if(!S.cfg.url){ if(manual) toast('Pegá el link del Apps Script en Ajustes'); return; }
@@ -787,10 +791,15 @@ function guardarAjustes(){
   S.cfg.inicio = $('aInicio').value || S.cfg.inicio;
   S.cfg.meses = Math.max(1, Math.min(36, parseInt($('aMeses').value) || 8));
   S.cfg.url = urlNueva;
-  save(); renderAll(); toast('Ajustes guardados');
-  if(S.cfg.url){
+  save(); renderAll();
+  if(!S.cfg.url){ toast('Ajustes guardados'); return; }
+  if(cambioUrl){
+    // Link nuevo: el Sheet manda. Se bajan sus datos y ajustes sin pisarlos.
+    S.cola = S.cola.filter(op => op.a !== 'setConfig'); save();
+    syncAll(true).then(renderAjustes);
+  } else {
     encolar('setConfig', {nombre:S.cfg.nombre, inicio:S.cfg.inicio, meses:S.cfg.meses});
-    if(cambioUrl) syncAll(true);
+    toast('Ajustes guardados');
   }
 }
 
